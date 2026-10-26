@@ -92,7 +92,7 @@ resolve_target_reviewer() {
 resolve_output_root() {
   case "$1" in
     claude) printf '%s' "$HOME/.claude/file-history/cross-code-review" ;;
-    codex)  printf '%s' "$HOME/.codex-trae/tmp/cross-code-review" ;;
+    codex)  printf '%s' "${CODEX_HOME:-$HOME/.codex}/tmp/cross-code-review" ;;
     *)      printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cross-code-review" ;;
   esac
 }
@@ -390,12 +390,11 @@ BEHAVIOR
 # Reviewer invocation
 # ============================================================
 
-# `codext` is an interactive-shell alias for `CODEX_HOME=$HOME/.codex-trae codex`.
-# Bash scripts do not expand aliases, so invoke the expanded command explicitly.
+# Use the installed Codex CLI and its current configuration directory.
 
 CODEX_REVIEW_MODEL="trae/gpt-6.1-sol-max"
 CODEX_REVIEW_EFFORT="high"
-codex_cmd=(env CODEX_HOME="$HOME/.codex-trae" codex)
+codex_cmd=(codex)
 
 # Codex CLI changed shape over time: older builds carry the global
 # `--full-auto` flag and take the prompt as an argument; newer builds reject

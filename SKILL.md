@@ -100,7 +100,7 @@ These files are intentionally compact. They are guardrails, not the main payload
 
 At least one external reviewer CLI must be installed and authenticated:
 
-- `codex` (the helper sets `CODEX_HOME=~/.codex-trae`, matching the interactive `codext` alias)
+- `codex` (uses the current `CODEX_HOME`, or `~/.codex` when unset)
 - `claude`
 
 The Claude runner also requires Python 3 (standard library only). It records a
@@ -111,7 +111,7 @@ termination can add a short grace period. The Codex reviewer has the 15-minute
 default but does not use this Claude-specific resume path.
 
 Which one is required depends on the selected reviewer target. For a Codex reviewer, the helper
-uses `env CODEX_HOME="$HOME/.codex-trae" codex` explicitly because non-interactive Bash does not
-expand the `codext` alias. It always runs `codex exec -s read-only` and only varies how the prompt is
+uses the installed `codex` command with the current configuration. It always runs
+`codex exec -s read-only` and only varies how the prompt is
 passed: over stdin on newer builds, as an argument on older builds that still have `--full-auto`
 (which is never passed, since it would grant workspace-write). `--pr` additionally requires `gh`.

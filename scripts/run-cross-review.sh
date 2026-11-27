@@ -368,6 +368,9 @@ validate_positive_integer "$timeout_seconds" "--timeout-seconds"
 validate_positive_integer "$resume_timeout_seconds" "--resume-timeout-seconds"
 [[ "$mode" != "pr" ]] || validate_positive_integer "$pr_number" "--pr"
 [[ "$diff_context" =~ ^[0-9]+$ ]] || { echo "--diff-context must be a non-negative integer." >&2; exit 1; }
+if (( diff_context < 3 )); then
+  printf 'Warning: --diff-context %s strips surrounding context and can trigger missing-context NEEDS FIX loops; prefer keeping default context and splitting large changes instead.\n' "$diff_context" >&2
+fi
 for evidence in ${evidence_files[@]+"${evidence_files[@]}"}; do
   [[ -f "$evidence" && -r "$evidence" && -s "$evidence" ]] || { printf 'Evidence file must be a nonempty readable file: %s\n' "$evidence" >&2; exit 1; }
   size="$(wc -c <"$evidence" | tr -d '[:space:]')"
@@ -441,7 +444,11 @@ if [[ -n "$diff_file" ]]; then
     fi
     exit 3
   fi
-  [[ "$diff_bytes" -le "$inline_diff_max_bytes" ]] && diff_inline=1
+  if [[ "$diff_bytes" -le "$inline_diff_max_bytes" ]]; then
+    diff_inline=1
+  else
+    printf 'Note: diff (%s bytes) exceeds the %s-byte inline threshold; consider splitting this change into smaller batches, or ensure external reviewers (such as agy) have tool access to read the snapshot and repository source instead of blind inline review.\n' "$diff_bytes" "$inline_diff_max_bytes" >&2
+  fi
 fi
 
 # ============================================================

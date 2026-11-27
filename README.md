@@ -49,7 +49,7 @@ scripts/run-cross-review.sh --repo /path/to/repo --working --reviewer claude --t
 
 Supply original source material with `--evidence-file`. Save requirements stated in chat as verbatim text. Each evidence file must be text up to 100,000 bytes. The old `--context-file`, `--context-stdin`, and `--question` options exit with status `2` before starting a reviewer. `--dry-run` needs no reviewer and reports the prompt and diff paths for handoff. Run an external reviewer from the reported `review_workdir` or attach the referenced snapshot. For a live run from an unknown host CLI, select the reviewer explicitly.
 
-Local diffs use 10 lines of context by default and filter lockfiles and generated files. Use `--diff-context` and `--include-generated` to override. Claude records progress in `claude-events.jsonl` and `claude-resume-events.jsonl`. Check `assessment_status` in `run-summary.txt` before using the final report.
+Local diffs use 10 lines of context by default and filter lockfiles and generated files. Use `--diff-context` and `--include-generated` to override, but avoid shrinking `--diff-context` to `0`/`1` to cram an oversized diff (>40KB) inline—prefer splitting the batch or letting the reviewer inspect `diff_snapshot` with tools. Claude records progress in `claude-events.jsonl` and `claude-resume-events.jsonl`. Check `assessment_status` in `run-summary.txt` before using the final report.
 
 ## Prerequisites
 

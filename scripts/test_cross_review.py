@@ -265,6 +265,23 @@ class CrossReviewTest(unittest.TestCase):
         self.assertEqual(list(sessions.iterdir()), [])
         self.assertFalse((output / "assessment.md").exists())
 
+    def test_evaluation_guide_includes_scope_check_and_finding_triage(self):
+        self.source.write_text("after\n")
+        result, output = self.review("triage", "--working", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = (output / "prompt.md").read_text()
+        for phrase in ("Scope check", "New regression", "Upstream / original design trade-off",
+                       "Pre-existing or cross-module issue", "not as a blocker"):
+            self.assertIn(phrase, prompt)
+
+    def test_tiny_diff_context_and_oversized_diff_emit_guidance_without_failing(self):
+        self.source.write_text("z" * 45000 + "\n")
+        result, output = self.review("oversized-ctx", "--working", "--diff-context", "1", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--diff-context 1", result.stderr)
+        self.assertIn("exceeds the 40000-byte inline threshold", result.stderr)
+        self.assertIn("diff_inline=0", (output / "run-summary.txt").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

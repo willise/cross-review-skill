@@ -3,11 +3,10 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
-import signal
-import subprocess
 import uuid
+
+from review_process import cli_help, run_attempt
 
 
 REVIEW_MODEL = "claude-opus-5-5"
@@ -23,40 +22,6 @@ findings with locations, distinguish unresolved questions and unverified claims,
 and explicitly state incomplete coverage. If there is insufficient evidence for
 an accept/block verdict, say so. Do not treat an interrupted review as a pass.
 """
-
-
-def stop_group(process):
-    """Stop the reviewer and its tool children before any same-session resume."""
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        pass
-    # The leader may have exited while a tool child remains alive.
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    process.wait()
-
-
-def run_attempt(command, repo, prompt, events, log, seconds):
-    with prompt.open("rb") as source, events.open("wb") as output, log.open("ab") as errors:
-        process = subprocess.Popen(
-            command, cwd=repo, stdin=source, stdout=output, stderr=errors,
-            start_new_session=True,
-        )
-        try:
-            return process.wait(timeout=seconds)
-        except subprocess.TimeoutExpired:
-            stop_group(process)
-            return 124
-        except BaseException:
-            stop_group(process)
-            raise
 
 
 def final_result(events, session_id):
@@ -80,11 +45,13 @@ def final_result(events, session_id):
 
 def review(args):
     output = args.output_dir.resolve()
+    log = output / "assessor-run.log"
+    if "--safe-mode" not in cli_help(["claude"], args.workdir, log):
+        with log.open("a") as errors:
+            errors.write("Independent Claude review requires a Claude Code version with --safe-mode.\n")
+        return 1
     session_id = str(uuid.uuid4())
     (output / "claude-session-id.txt").write_text(session_id + "\n")
-    assessment = output / "assessment.md"
-    assessment.write_text("")
-    log = output / "assessor-run.log"
 
     def record(**fields):
         with (output / "run-summary.txt").open("a") as summary:
@@ -94,58 +61,51 @@ def review(args):
     common = [
         "claude", "-p", "--output-format", "stream-json", "--verbose",
         "--include-partial-messages", "--model", REVIEW_MODEL,
-        "--effort", REVIEW_EFFORT, "--disable-slash-commands",
+        "--effort", REVIEW_EFFORT, "--disable-slash-commands", "--safe-mode",
+        "--strict-mcp-config", "--permission-mode", "dontAsk",
     ]
     # --tools limits what exists; --allowedTools only skips prompts, so it is
     # never a sandbox on its own. dontAsk denies anything not pre-approved.
     command = common + [
-        "--session-id", session_id, "--strict-mcp-config", "--permission-mode", "dontAsk",
+        "--session-id", session_id, "--tools", READ_ONLY_TOOLS,
+        "--allowedTools", READ_ONLY_TOOLS, "--add-dir", str(args.repo),
     ]
-    if args.self_contained:
-        command += ["--tools", ""]
-    else:
-        command += [
-            "--tools", READ_ONLY_TOOLS, "--allowedTools", READ_ONLY_TOOLS,
-            "--add-dir", str(args.repo), "--add-dir", str(output),
-        ]
     events = output / "claude-events.jsonl"
     record(claude_session_id=session_id, claude_model=REVIEW_MODEL,
            claude_effort=REVIEW_EFFORT, claude_events=events)
-    rc = run_attempt(command, args.repo, args.prompt, events, log, args.timeout_seconds)
+    rc = run_attempt(command, args.workdir, args.prompt, events, log, args.timeout_seconds)
     record(initial_exit=rc, resume_attempted=int(rc == 124))
     if rc == 124:
         # Never use --continue (another concurrent review may be the latest).
         prompt = output / "resume-prompt.md"
         prompt.write_text(WRAP_UP)
         events = output / "claude-resume-events.jsonl"
-        command = common + [
-            "--resume", session_id, "--tools", "", "--strict-mcp-config",
-            "--permission-mode", "dontAsk",
-        ]
+        command = common + ["--resume", session_id, "--tools", ""]
         record(claude_resume_events=events)
         with log.open("a") as errors:
             errors.write(f"\nReview timed out; wrapping up session {session_id} with the same model.\n")
-        rc = run_attempt(command, args.repo, prompt, events, log, args.resume_timeout_seconds)
+        rc = run_attempt(command, args.workdir, prompt, events, log, args.resume_timeout_seconds)
         record(resume_exit=rc)
     if rc != 0:
-        return rc if rc > 0 else 1
+        return rc if rc > 0 else 128 - rc
     result = final_result(events, session_id)
     if result is None:
         with log.open("a") as errors:
             errors.write("No successful nonempty terminal result for this session; review is incomplete.\n")
         return 1
-    assessment.write_text(result + "\n")
+    args.assessment.write_text(result + "\n")
     return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--workdir", type=Path, required=True)
     parser.add_argument("--prompt", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--assessment", type=Path, required=True)
     parser.add_argument("--timeout-seconds", type=int, default=900)
     parser.add_argument("--resume-timeout-seconds", type=int, default=300)
-    parser.add_argument("--self-contained", action="store_true")
     args = parser.parse_args()
     if args.timeout_seconds <= 0 or args.resume_timeout_seconds <= 0:
         parser.error("Timeouts must be positive.")

@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import review_process
+
 
 SCRIPTS = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("runner", SCRIPTS / "run-claude-review.py")
@@ -20,6 +22,10 @@ FAKE_CLAUDE = '''#!/usr/bin/env python3
 import json, os, signal, sys
 from pathlib import Path
 args = sys.argv[1:]
+if args == ["--help"]:
+    if os.environ["REVIEW_TEST_MODE"] != "old_cli":
+        print("--safe-mode")
+    sys.exit(0)
 resume = "--resume" in args
 sid = args[args.index("--resume" if resume else "--session-id") + 1]
 root = Path(os.environ["REVIEW_TEST_ROOT"])
@@ -32,6 +38,8 @@ if mode == "double_timeout" or (mode.startswith("timeout") and not resume):
     signal.pause()
 if mode == "initial_error" or (mode == "timeout_resume_error" and resume):
     sys.exit(7)
+if mode == "killed":
+    os.kill(os.getpid(), signal.SIGKILL)
 if mode == "partial_only":
     sys.exit(0)
 result = {"type": "result", "subtype": "success", "is_error": False,
@@ -102,6 +110,8 @@ class ReviewTests(unittest.TestCase):
         self.assertNotIn("--fork-session", resumed)
         self.assertEqual(resumed[resumed.index("--tools") + 1], "")
         self.assertIn("--strict-mcp-config", resumed)
+        self.assertIn("--safe-mode", initial)
+        self.assertIn("--safe-mode", resumed)
         self.assertEqual(last["prompt"], RUNNER.WRAP_UP)
         self.assertNotIn("Diff Snapshot", last["prompt"])
         self.assertEqual(self.summary()["initial_exit"], "124")
@@ -113,7 +123,7 @@ class ReviewTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(self.calls()), 2)
         self.assertEqual(self.summary()["assessment_status"], "timeout")
-        self.assertNotIn("Final assessment", (self.out / "assessment.md").read_text())
+        self.assertFalse((self.out / "assessment.md").exists())
 
     def test_resume_error_does_not_restart(self):
         result = self.invoke("timeout_resume_error", "--timeout-seconds", "1")
@@ -127,6 +137,17 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(self.calls()), 1)
         self.assertEqual(self.summary()["resume_attempted"], "0")
 
+    def test_killed_reviewer_preserves_signal_exit(self):
+        result = self.invoke("killed")
+        self.assertEqual(result.returncode, 137, result.stderr)
+        self.assertEqual(self.summary()["assessment_status"], "killed")
+        self.assertEqual(self.summary()["resume_attempted"], "0")
+
+    def test_cli_without_isolation_stops_before_sending_evidence(self):
+        self.assertNotEqual(self.invoke("old_cli").returncode, 0)
+        self.assertFalse((self.root / "calls.jsonl").exists())
+        self.assertIn("requires a Claude Code version with --safe-mode", (self.out / "assessor-run.log").read_text())
+
     def test_large_scope_keeps_read_access(self):
         (self.repo / "sample.py").write_text("# fixture\n" * 5000)
         result = self.invoke("normal")
@@ -137,25 +158,25 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(command[command.index("--permission-mode") + 1], "dontAsk")
         self.assertIn("--strict-mcp-config", command)
         self.assertIn(str(self.repo), command)
-        self.assertIn(str(self.out), command)
 
     def test_reviewer_never_gets_write_capable_permissions(self):
         for size in (1, 5000):
             with self.subTest(size=size):
                 (self.repo / "sample.py").write_text("# fixture\n" * size)
-                (self.root / "calls.jsonl").exists() and (self.root / "calls.jsonl").unlink()
-                self.assertEqual(self.invoke("normal").returncode, 0)
-                command = " ".join(self.calls()[0]["args"])
+                result = self.invoke("normal", "--output-dir", str(self.root / f"output-{size}"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                command = " ".join(self.calls()[-1]["args"])
                 self.assertNotIn("bypassPermissions", command)
                 self.assertNotIn("Bash", command)
 
     def test_partial_error_and_wrong_session_are_not_success(self):
         for mode in ("partial_only", "terminal_error", "wrong_session"):
             with self.subTest(mode=mode):
-                result = self.invoke(mode)
+                self.out = self.root / mode
+                result = self.invoke(mode, "--output-dir", str(self.out))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.summary()["resume_attempted"], "0")
-                self.assertNotIn("Final assessment", (self.out / "assessment.md").read_text())
+                self.assertFalse((self.out / "assessment.md").exists())
 
     def test_incomplete_json_line_is_not_final_assessment(self):
         events = self.root / "events.jsonl"
@@ -164,8 +185,8 @@ class ReviewTests(unittest.TestCase):
 
     def test_group_children_are_killed_even_if_leader_exits(self):
         process = mock.Mock(pid=12345)
-        with mock.patch.object(RUNNER.os, "killpg") as kill:
-            RUNNER.stop_group(process)
+        with mock.patch.object(review_process.os, "killpg") as kill:
+            review_process.stop_group(process)
         self.assertEqual(kill.call_args_list, [mock.call(12345, signal.SIGTERM), mock.call(12345, signal.SIGKILL)])
         self.assertEqual(process.wait.call_count, 2)
 
@@ -179,12 +200,16 @@ FAKE_CODEX = '''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
-legacy = os.environ.get("CODEX_TEST_LEGACY") == "1"
-if args[-1:] == ["--help"]:
-    print("--full-auto" if legacy and len(args) == 1 else "")
-    print("--json" if len(args) == 2 else "")
+if "--help" in args:
+    print('--ephemeral --json')
     sys.exit(0)
-prompt = sys.stdin.read() if args[-1] == "-" else args[-1]
+if args[:2] == ["features", "list"]:
+    print("skip_host_skill_discovery under-development false")
+    sys.exit(0)
+if "mcp" in args:
+    print('[]')
+    sys.exit(0)
+prompt = sys.stdin.read()
 with (Path(os.environ["REVIEW_TEST_ROOT"]) / "codex-calls.jsonl").open("a") as target:
     target.write(json.dumps({"args": args, "prompt": prompt}) + "\\n")
 Path(args[args.index("-o") + 1]).write_text("Codex assessment\\n")
@@ -216,9 +241,9 @@ class HelperTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
                        cwd=self.repo, check=True, capture_output=True)
 
-    def run_helper(self, *args, legacy=False):
+    def run_helper(self, *args):
         env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
-                   REVIEW_TEST_ROOT=str(self.root), CODEX_TEST_LEGACY="1" if legacy else "0")
+                   REVIEW_TEST_ROOT=str(self.root), CODEX_HOME=str(self.root / "codex-home"))
         return subprocess.run(
             ["bash", str(SCRIPTS / "run-cross-review.sh"), "--repo", str(self.repo),
              "--reviewer", "codex", "--output-dir", str(self.out), *args],
@@ -239,11 +264,12 @@ class HelperTests(unittest.TestCase):
         (self.repo / "yarn.lock").write_text("lock\n")
         self.git("add", "yarn.lock")
         self.assertEqual(self.run_helper("--staged", "--dry-run").returncode, 3)
+        self.out = self.root / "including-generated"
         result = self.run_helper("--staged", "--dry-run", "--include-generated")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("yarn.lock", (self.out / "staged.diff").read_text())
 
-    def test_prompt_carries_rules_history_and_wide_context(self):
+    def test_wide_context_excludes_unsolicited_rules_and_commit_messages(self):
         (self.repo / "src" / "app.py").write_text("".join(f"line{i}\n" for i in range(30)))
         self.git("commit", "-qam", "expand app")
         (self.repo / "src" / "app.py").write_text("".join(
@@ -251,28 +277,10 @@ class HelperTests(unittest.TestCase):
         result = self.run_helper("--working", "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = (self.out / "prompt.md").read_text()
-        self.assertIn("Root rule: never log secrets.", prompt)
-        self.assertIn("Src rule: keep functions pure.", prompt)
-        self.assertIn("expand app", prompt)
+        self.assertNotIn("Root rule: never log secrets.", prompt)
+        self.assertNotIn("Src rule: keep functions pure.", prompt)
+        self.assertNotIn("expand app", prompt)
         self.assertIn(" line5\n", prompt)  # 10 context lines before the change
-        self.assertIn("Confidence Rubric", prompt)
-        self.assertIn("Not Findings", prompt)
-        self.assertIn("at most 8", prompt)
-        self.assertIn("under about 1,200 words", prompt)
-
-    def test_symlinked_or_copied_rules_are_inlined_once(self):
-        (self.repo / "AGENTS.md").symlink_to("CLAUDE.md")
-        (self.repo / "src" / "CLAUDE.md").write_text("Src rule: keep functions pure.\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "add rule aliases")
-        (self.repo / "src" / "app.py").write_text("x = 5\n")
-        result = self.run_helper("--working", "--dry-run")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        prompt = (self.out / "prompt.md").read_text()
-        self.assertEqual(prompt.count("Root rule: never log secrets."), 1)
-        self.assertEqual(prompt.count("Src rule: keep functions pure."), 1)
-        self.assertIn("### AGENTS.md\n\n(same content as CLAUDE.md)", prompt)
-        self.assertIn("(same content as src/CLAUDE.md)", prompt)
 
     def test_large_untracked_file_is_listed_not_inlined(self):
         (self.repo / "src" / "app.py").write_text("x = 2\n")
@@ -290,30 +298,43 @@ class HelperTests(unittest.TestCase):
         self.assertIn("range=HEAD~1...HEAD", (self.out / "run-summary.txt").read_text())
         self.assertIn("+x = 3", (self.out / "range.diff").read_text())
 
+    def test_pr_uses_supplied_commits_or_falls_back_to_github_diff(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        (self.repo / "src" / "app.py").write_text("x = 3\n")
+        self.git("commit", "-qam", "change")
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        gh = self.root / "gh"
+        gh.touch(mode=0o700)
+        for name, metadata in (("local", f'printf "%s\\n" "{base} {head}"'),
+                               ("missing", f'printf "%s\\n" "{base} {"0" * 40}"'),
+                               ("incompatible", 'exit 1')):
+            with self.subTest(name=name):
+                self.out = self.root / name
+                gh.write_text(f'#!/bin/sh\ncase "$2" in\nview) {metadata} ;;\n'
+                              'diff) printf "%s\\n" "+from GitHub" ;;\nesac\n')
+                result = self.run_helper("--pr", "7", "--dry-run")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = "+x = 3" if name == "local" else "+from GitHub"
+                self.assertIn(expected, (self.out / "pr.diff").read_text())
+
     def test_missing_path_is_rejected(self):
         result = self.run_helper("--path", "nope.py", "--dry-run")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not exist", result.stderr)
+        self.assertIn("inside the repository", result.stderr)
 
-    def test_codex_is_read_only_with_model_and_events_on_both_cli_shapes(self):
+    def test_codex_records_events_separately_from_the_final_report(self):
         (self.repo / "src" / "app.py").write_text("x = 4\n")
-        for legacy in (False, True):
-            with self.subTest(legacy=legacy):
-                (self.root / "codex-calls.jsonl").exists() and (self.root / "codex-calls.jsonl").unlink()
-                result = self.run_helper("--working", legacy=legacy)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                args = self.codex_calls()[0]["args"]
-                self.assertEqual(args[0], "exec")
-                self.assertNotIn("--full-auto", args)
-                self.assertEqual(args[args.index("-s") + 1], "read-only")
-                self.assertEqual(args[args.index("-m") + 1], "trae/gpt-6.1-sol-max")
-                self.assertIn('model_reasoning_effort="high"', args)
-                self.assertIn("--json", args)
-                self.assertIn("+x = 4", self.codex_calls()[0]["prompt"])
-                self.assertIn("Codex assessment", (self.out / "assessment.md").read_text())
-                self.assertIn('"type": "event"', (self.out / "codex-events.jsonl").read_text())
-                self.assertIn("[run-cross-review] target_reviewer=codex",
-                              (self.out / "assessor-run.log").read_text())
+        result = self.run_helper("--working")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.codex_calls()[0]["args"]
+        self.assertEqual(args[args.index("-s") + 1], "read-only")
+        self.assertIn('model_reasoning_effort="high"', args)
+        self.assertIn("--json", args)
+        self.assertIn("+x = 4", self.codex_calls()[0]["prompt"])
+        self.assertIn("Codex assessment", (self.out / "assessment.md").read_text())
+        self.assertIn('"type": "event"', (self.out / "codex-events.jsonl").read_text())
+        self.assertIn("[run-cross-review] target_reviewer=codex",
+                      (self.out / "assessor-run.log").read_text())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Run a fresh, read-only Codex review with the configured model route."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import time
+
+from review_process import cli_help, run_attempt
+
+
+TRAE_MODEL = "trae/gpt-6.1-sol-max"
+FEATURES = ("hooks", "memories", "plugins", "apps", "skip_host_skill_discovery",
+            "external_agent_memory_import", "multi_agent", "multi_agent_v2", "goals")
+
+
+def apply_config(command, overrides):
+    for key, value in overrides.items():
+        command.extend(["-c", f"{key}={value}"])
+
+
+def enabled_servers(inventory):
+    servers = json.loads(inventory.read_text())
+    if not isinstance(servers, list) or any(
+        not isinstance(server, dict) or not isinstance(server.get("name"), str)
+        or not isinstance(server.get("enabled"), bool) for server in servers
+    ):
+        raise ValueError("Unexpected Codex MCP inventory.")
+    return [server["name"] for server in servers if server["enabled"]]
+
+
+def review(args):
+    start = time.monotonic()
+    log = args.output_dir / "assessor-run.log"
+    home = args.workdir / "codex-home"
+    home.mkdir(mode=0o700)
+    for name in ("config.toml", "auth.json", "models_cache.json"):
+        source = args.source_home / name
+        if source.is_file():
+            shutil.copyfile(source, home / name)
+    env = dict(os.environ, CODEX_HOME=str(home))
+
+    def fail(message):
+        with log.open("a") as errors:
+            errors.write(message + "\n")
+        return 1
+
+    def run_preflight(command, output):
+        remaining = args.timeout_seconds - (time.monotonic() - start)
+        if remaining <= 0:
+            return 124
+        return run_attempt(command, args.workdir, None, output, log, remaining, env)
+
+    exec_help = cli_help(["codex", "exec"], args.workdir, log, env)
+    mcp_help = cli_help(["codex", "mcp", "list"], args.workdir, log, env)
+    if "--ephemeral" not in exec_help or "--json" not in mcp_help:
+        return fail("Independent Codex review requires codex exec --ephemeral and codex mcp list --json.")
+
+    flags = args.workdir / "features.txt"
+    rc = run_preflight(["codex", "features", "list"], flags)
+    if rc != 0:
+        return rc
+    feature_names = {line.split()[0] for line in flags.read_text().splitlines() if line.strip()}
+    if "skip_host_skill_discovery" not in feature_names:
+        return fail("Independent Codex review requires support for skip_host_skill_discovery.")
+
+    role = args.workdir / "reviewer.md"
+    role.write_text("You are an independent reviewer. Evaluate the evidence and work read-only.\n")
+    config = {
+        "project_doc_max_bytes": "0", "web_search": '"disabled"', "notify": "[]",
+        "model_reasoning_effort": '"high"', "developer_instructions": '""',
+        "model_instructions_file": json.dumps(str(role), ensure_ascii=False),
+    }
+    for feature in FEATURES:
+        if feature in feature_names:
+            config[f"features.{feature}"] = "true" if feature == "skip_host_skill_discovery" else "false"
+
+    inventory = args.workdir / "mcp.json"
+    mcp = ["codex", "mcp", "list", "--json"]
+    apply_config(mcp, config)
+    rc = run_preflight(mcp, inventory)
+    if rc != 0:
+        return rc
+    try:
+        enabled = enabled_servers(inventory)
+    except ValueError:
+        return fail("Unexpected Codex MCP inventory.")
+    if enabled:
+        removal_output = args.workdir / "mcp-remove.txt"
+        for name in enabled:
+            # CODEX_HOME is private. The CLI handles names that are not dotted config keys.
+            rc = run_preflight(["codex", "mcp", "remove", "--", name], removal_output)
+            if rc != 0:
+                return rc if rc == 124 else fail("Could not remove an enabled MCP server from the reviewer configuration.")
+        rc = run_preflight(mcp, inventory)
+        if rc != 0:
+            return rc
+        try:
+            if enabled_servers(inventory):
+                return fail("An MCP server is still enabled in the reviewer configuration.")
+        except ValueError:
+            return fail("Unexpected Codex MCP inventory.")
+
+    command = ["codex", "-a", "never", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only"]
+    if "--json" in exec_help:
+        command.append("--json")
+        events = args.output_dir / "codex-events.jsonl"
+    else:
+        events = args.output_dir / "codex-stdout.log"
+    if args.source_home.resolve() == (Path.home() / ".codex-trae").resolve():
+        command.extend(["-m", TRAE_MODEL])
+        model = TRAE_MODEL
+    else:
+        model = "configured"
+    with (args.output_dir / "run-summary.txt").open("a") as summary:
+        summary.write(f"codex_model={model}\ncodex_output={events}\n")
+    apply_config(command, config)
+    command.extend(["-o", str(args.assessment), "-"])
+    remaining = args.timeout_seconds - (time.monotonic() - start)
+    if remaining <= 0:
+        return 124
+    rc = run_attempt(command, args.workdir, args.prompt, events, log, remaining, env)
+    return rc if rc >= 0 else 128 - rc
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("source-home", "workdir", "prompt", "output-dir", "assessment"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--timeout-seconds", type=int, required=True)
+    args = parser.parse_args()
+    return review(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

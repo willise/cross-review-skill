@@ -61,13 +61,7 @@ resolve_target_reviewer() {
 }
 
 resolve_codex_home() {
-  if [[ -n "${CODEX_HOME:-}" ]]; then
-    printf '%s' "$CODEX_HOME"
-  elif [[ -f "$HOME/.codex-trae/config.toml" ]]; then
-    printf '%s' "$HOME/.codex-trae"
-  else
-    printf '%s' "$HOME/.codex"
-  fi
+  printf '%s' "${CODEX_HOME:-$HOME/.codex}"
 }
 
 resolve_output_root() {

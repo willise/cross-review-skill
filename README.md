@@ -60,7 +60,7 @@ Path-based reviews require `realpath`. PR reviews require the GitHub `gh` CLI. U
 
 Live reviews require Python 3. The Codex reviewer checks for `codex mcp list --json`, ephemeral execution, and the `skip_host_skill_discovery` feature. The Claude reviewer checks for `--safe-mode`. An incompatible CLI stops before sending review material.
 
-Codex uses a private temporary home with copies of the configured routing, cached model list, and file-based auth when present. Its source is `CODEX_HOME` when set, then `~/.codex-trae` if configured, then `~/.codex`. The TRAE profile uses `trae/gpt-6.1-sol-max`; other profiles use their configured model. Both built-in reviewers use high effort and start in a fresh directory. The temporary directory is removed on exit.
+Codex uses a private temporary home with copies of the configured routing, cached model list, and file-based auth when present. Its source is `CODEX_HOME` when set, otherwise `~/.codex`. An explicitly selected TRAE profile uses `trae/gpt-6.1-sol-max`; other profiles use their configured model. Both built-in reviewers use high effort and start in a fresh directory. The temporary directory is removed on exit.
 
 ## License
 

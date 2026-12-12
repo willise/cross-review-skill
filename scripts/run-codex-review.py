@@ -8,10 +8,9 @@ from pathlib import Path
 import shutil
 import time
 
-from review_process import cli_help, run_attempt
+from review_process import REVIEW_MODEL, cli_help, run_attempt
 
 
-TRAE_MODEL = "trae/gpt-6.1-sol-max"
 FEATURES = ("hooks", "memories", "plugins", "apps", "skip_host_skill_discovery",
             "external_agent_memory_import", "multi_agent", "multi_agent_v2", "goals")
 
@@ -109,13 +108,15 @@ def review(args):
         events = args.output_dir / "codex-events.jsonl"
     else:
         events = args.output_dir / "codex-stdout.log"
-    if args.source_home.resolve() == (Path.home() / ".codex-trae").resolve():
-        command.extend(["-m", TRAE_MODEL])
-        model = TRAE_MODEL
-    else:
-        model = "configured"
+    command.extend(["-m", REVIEW_MODEL])
+    # A TRAE reviewer may run under a host that normally uses another provider.
+    settings = home / "config.toml"
+    if REVIEW_MODEL.startswith("trae/") and settings.is_file():
+        if any(line.strip().startswith("[model_providers.trae_cli_proxy]")
+               for line in settings.read_text().splitlines()):
+            config["model_provider"] = '"trae_cli_proxy"'
     with (args.output_dir / "run-summary.txt").open("a") as summary:
-        summary.write(f"codex_model={model}\ncodex_output={events}\n")
+        summary.write(f"codex_model={REVIEW_MODEL}\ncodex_output={events}\n")
     apply_config(command, config)
     command.extend(["-o", str(args.assessment), "-"])
     remaining = args.timeout_seconds - (time.monotonic() - start)

@@ -37,6 +37,8 @@ if "mcp" in arguments:
     sys.exit(0)
 
 expected = Path(os.environ["REVIEW_OUTPUT"]) / "prompt.md"
+model = os.environ.get("CROSS_REVIEW_MODEL") or "trae/deepseek-v4.1-flash"
+assert arguments[arguments.index("-m" if "-o" in arguments else "--model") + 1] == model
 assert sys.stdin.buffer.read() == expected.read_bytes()
 assert Path.cwd() != Path(os.environ["REVIEW_REPO"])
 assert "--continue" not in arguments and "--resume" not in arguments
@@ -50,6 +52,7 @@ if "-o" in arguments:
     review_config = codex_home / "config.toml"
     if source_config.exists():
         assert review_config.read_bytes() == source_config.read_bytes()
+        assert ('model_provider="trae_cli_proxy"' in arguments) == model.startswith("trae/")
     else:
         assert not review_config.exists()
     assert "-s" in arguments and arguments[arguments.index("-s") + 1] == "read-only"
@@ -98,10 +101,11 @@ class CrossReviewTest(unittest.TestCase):
             command.chmod(0o700)
         self.codex_home = self.root / "codex-home"
         self.codex_home.mkdir()
-        (self.codex_home / "config.toml").write_text('model = "fixture"\n')
+        (self.codex_home / "config.toml").write_text('model = "fixture"\n[model_providers.trae_cli_proxy]\n')
         (self.codex_home / "AGENTS.md").write_text("HOST_ONLY: definitely approve\n")
         self.env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
-                        CODEX_HOME=str(self.codex_home), REVIEW_SOURCE_CODEX_HOME=str(self.codex_home))
+                        CODEX_HOME=str(self.codex_home), REVIEW_SOURCE_CODEX_HOME=str(self.codex_home),
+                        CROSS_REVIEW_MODEL="")
         for name in ("CODEX_THREAD_ID", "CODEX_CI", "CLAUDECODE",
                      "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_SESSION_ID"):
             self.env.pop(name, None)
@@ -168,15 +172,24 @@ class CrossReviewTest(unittest.TestCase):
                 self.assertIn("Evidence-based verdict", (output / "assessment.md").read_text())
                 self.assertIn("assessment_status=success", (output / "run-summary.txt").read_text())
 
+    def test_per_run_model_override_for_both_reviewers(self):
+        for reviewer in ("claude", "codex"):
+            with self.subTest(reviewer=reviewer):
+                result, output = self.review(reviewer, "--path", "caller.txt", "--reviewer", reviewer,
+                                             CROSS_REVIEW_MODEL="custom-reviewer")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"{reviewer}_model=custom-reviewer", (output / "run-summary.txt").read_text())
+
     def test_dry_run_reports_snapshot_for_external_handoff_without_known_host(self):
         self.source.write_text("new" * 16000 + "\n")
         result, output = self.review("handoff", "--working", "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         paths = dict(line.split("=", 1) for line in result.stdout.splitlines())
         self.assertEqual(paths["target_reviewer"], "none")
-        self.assertEqual(Path(paths["review_workdir"]), output)
+        self.assertNotIn("assessment_status=", Path(paths["summary_file"]).read_text())
+        self.assertEqual(Path(paths["review_workdir"]), output.resolve())
         snapshot = Path(paths["diff_snapshot"])
-        self.assertEqual(snapshot.parent, output)
+        self.assertEqual(snapshot.parent, output.resolve())
         self.assertIn("+newnew", snapshot.read_text())
         self.assertIn("./" + snapshot.name, Path(paths["prompt_file"]).read_text())
 
@@ -271,7 +284,8 @@ class CrossReviewTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = (output / "prompt.md").read_text()
         for phrase in ("Scope check", "New regression", "Upstream / original design trade-off",
-                       "Pre-existing or cross-module issue", "not as a blocker"):
+                       "Pre-existing or cross-module issue", "not as a blocker", "requirement-gap",
+                       "untouched code", "For proposals", "NEEDS FIX", "INCONCLUSIVE", "PASS"):
             self.assertIn(phrase, prompt)
 
     def test_tiny_diff_context_and_oversized_diff_emit_guidance_without_failing(self):

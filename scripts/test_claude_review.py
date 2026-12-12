@@ -67,7 +67,7 @@ class ReviewTests(unittest.TestCase):
 
     def invoke(self, mode, *extra):
         env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
-                   REVIEW_TEST_ROOT=str(self.root), REVIEW_TEST_MODE=mode)
+                   REVIEW_TEST_ROOT=str(self.root), REVIEW_TEST_MODE=mode, CROSS_REVIEW_MODEL="")
         return subprocess.run(
             ["bash", str(SCRIPTS / "run-cross-review.sh"), "--repo", str(self.repo),
              "--path", "sample.py", "--reviewer", "claude", "--output-dir", "output",
@@ -88,9 +88,9 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.summary()["resume_timeout_seconds"], "300")
         self.assertEqual(self.summary()["resume_attempted"], "0")
         command = self.calls()[0]["args"]
-        self.assertEqual(command[command.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(command[command.index("--model") + 1], "trae/deepseek-v4.1-flash")
         self.assertEqual(command[command.index("--effort") + 1], "high")
-        self.assertEqual(self.summary()["claude_model"], "claude-opus-5-5")
+        self.assertEqual(self.summary()["claude_model"], "trae/deepseek-v4.1-flash")
         self.assertEqual(self.summary()["claude_effort"], "high")
         self.assertIn("Final assessment", (self.out / "assessment.md").read_text())
         self.assertIn("still reviewing", (self.out / "claude-events.jsonl").read_text())
@@ -105,7 +105,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(resumed[resumed.index("--resume") + 1], sid)
         self.assertEqual((self.out / "claude-session-id.txt").read_text().strip(), sid)
         self.assertEqual(initial[initial.index("--model") + 1], resumed[resumed.index("--model") + 1])
-        self.assertEqual(resumed[resumed.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(resumed[resumed.index("--model") + 1], "trae/deepseek-v4.1-flash")
         self.assertNotIn("--continue", resumed)
         self.assertNotIn("--fork-session", resumed)
         self.assertEqual(resumed[resumed.index("--tools") + 1], "")
@@ -113,6 +113,7 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("--safe-mode", initial)
         self.assertIn("--safe-mode", resumed)
         self.assertEqual(last["prompt"], RUNNER.WRAP_UP)
+        self.assertIn("INCONCLUSIVE", last["prompt"])
         self.assertNotIn("Diff Snapshot", last["prompt"])
         self.assertEqual(self.summary()["initial_exit"], "124")
         self.assertEqual(self.summary()["resume_exit"], "0")
@@ -157,7 +158,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(command[command.index("--allowedTools") + 1], "Read,Grep,Glob")
         self.assertEqual(command[command.index("--permission-mode") + 1], "dontAsk")
         self.assertIn("--strict-mcp-config", command)
-        self.assertIn(str(self.repo), command)
+        self.assertEqual(Path(command[command.index("--add-dir") + 1]), self.repo.resolve())
 
     def test_reviewer_never_gets_write_capable_permissions(self):
         for size in (1, 5000):
@@ -243,7 +244,7 @@ class HelperTests(unittest.TestCase):
 
     def run_helper(self, *args):
         env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
-                   REVIEW_TEST_ROOT=str(self.root), CODEX_HOME=str(self.root / "codex-home"))
+                   REVIEW_TEST_ROOT=str(self.root), CODEX_HOME=str(self.root / "codex-home"), CROSS_REVIEW_MODEL="")
         return subprocess.run(
             ["bash", str(SCRIPTS / "run-cross-review.sh"), "--repo", str(self.repo),
              "--reviewer", "codex", "--output-dir", str(self.out), *args],
@@ -328,6 +329,8 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         args = self.codex_calls()[0]["args"]
         self.assertEqual(args[args.index("-s") + 1], "read-only")
+        self.assertEqual(args[args.index("-m") + 1], "trae/deepseek-v4.1-flash")
+        self.assertNotIn('model_provider="trae_cli_proxy"', args)
         self.assertIn('model_reasoning_effort="high"', args)
         self.assertIn("--json", args)
         self.assertIn("+x = 4", self.codex_calls()[0]["prompt"])

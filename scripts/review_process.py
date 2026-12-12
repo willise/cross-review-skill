@@ -7,6 +7,9 @@ import subprocess
 from tempfile import TemporaryFile
 
 
+REVIEW_MODEL = os.environ.get("CROSS_REVIEW_MODEL") or "trae/deepseek-v4.1-flash"
+
+
 def cli_help(command, workdir, log, env=None):
     with open(os.devnull, "rb") as source, TemporaryFile() as output, log.open("ab") as errors:
         try:

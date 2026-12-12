@@ -6,10 +6,9 @@ import json
 from pathlib import Path
 import uuid
 
-from review_process import cli_help, run_attempt
+from review_process import REVIEW_MODEL, cli_help, run_attempt
 
 
-REVIEW_MODEL = "claude-opus-5-5"
 REVIEW_EFFORT = "high"
 # Read-only file access only: no Bash, since git/find/sed can all write.
 READ_ONLY_TOOLS = "Read,Grep,Glob"
@@ -19,8 +18,9 @@ WRAP_UP = """The review time budget has expired. Continue this same session and
 produce the final assessment now, using only evidence you already inspected.
 Do not restart the review, run tools/tests, or request more files. Report confirmed
 findings with locations, distinguish unresolved questions and unverified claims,
-and explicitly state incomplete coverage. If there is insufficient evidence for
-an accept/block verdict, say so. Do not treat an interrupted review as a pass.
+and explicitly state incomplete coverage. Use NEEDS FIX for a confirmed blocker;
+otherwise use INCONCLUSIVE if any decision-critical evidence is missing. Never
+infer PASS from a timeout.
 """
 
 

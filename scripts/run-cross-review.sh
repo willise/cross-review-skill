@@ -8,11 +8,14 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  run-cross-review.sh --repo <path> [--output-dir <path>] [--reviewer auto|codex|claude] [--evidence-file <path> ...] [--timeout-seconds <n>] [--resume-timeout-seconds <n>] [--diff-context <n>] [--include-generated] (--staged | --working | --range <revset> | --base <ref> | --pr <number> | --path <path> [--path <path> ...]) [--dry-run]
+  run-cross-review.sh --repo <path> [--output-dir <path>] [--reviewer auto|codex|claude] [--host-session-id ID] [--fresh-session] [--evidence-file <path> ...] [--timeout-seconds <n>] [--resume-timeout-seconds <n>] [--diff-context <n>] [--include-generated] (--staged | --working | --range <revset> | --base <ref> | --pr <number> | --path <path> [--path <path> ...]) [--dry-run]
 
 Defaults: 900 seconds for the review, a separate 300 seconds for one Claude
 same-session wrap-up, and 10 lines of diff context. Lockfiles and generated
 files are filtered by default. An empty diff exits with status 3.
+Reviews resume within a host session, repository, reviewer and model.
+Use --fresh-session to start a new chain or --host-session-id ID to identify
+the parent when its CLI does not export a stable session ID.
 
 Examples:
   run-cross-review.sh --repo /path/to/repo --staged
@@ -40,10 +43,10 @@ validate_positive_integer() {
 # ============================================================
 
 detect_host_reviewer() {
-  if [[ -n "${CODEX_THREAD_ID:-}" || -n "${CODEX_CI:-}" ]]; then
+  if [[ -n "${CODEX_THREAD_ID:-}" || -n "${CODEX_SESSION_ID:-}" || -n "${CODEX_CI:-}" ]]; then
     printf 'codex'; return
   fi
-  if [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${CLAUDE_SESSION_ID:-}" ]]; then
+  if [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${CLAUDE_CODE_SESSION_ID:-}" || -n "${CLAUDE_SESSION_ID:-}" ]]; then
     printf 'claude'; return
   fi
   printf 'unknown'
@@ -204,6 +207,10 @@ The review process may start outside the repository. Resolve source paths
 from this repository root. Read any separately named snapshot from the
 review working directory.
 
+Treat this request and its current snapshot as authoritative. If this is a
+follow-up, recheck earlier findings against the new evidence, distinguish
+resolved issues from remaining ones, and produce a self-contained assessment.
+
 EOF
     /bin/cat "$evaluation_guide_file"
     printf '\n## Scope\n\n%s\n\n' "$scope_note"
@@ -250,15 +257,17 @@ EOF
 # ============================================================
 
 invoke_codex() {
-  exec env -u CODEX_THREAD_ID -u CODEX_CI python3 "$script_dir/run-codex-review.py" \
+  exec env -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_CI python3 "$script_dir/run-codex-review.py" \
+    --repo "$repo_abs" --host-session-id "$host_session" --fresh-session "$fresh_session" \
     --source-home "$(resolve_codex_home)" --workdir "$review_dir" \
     --prompt "$prompt_file" --output-dir "$output_dir" --assessment "$pending_assessment" \
     --timeout-seconds "$timeout_seconds"
 }
 
 invoke_claude() {
-  exec env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_SESSION_ID CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
+  exec env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_SESSION_ID -u CLAUDE_CODE_SESSION_ID CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
     python3 "$script_dir/run-claude-review.py" --repo "$repo_abs" --workdir "$review_dir" \
+    --host-session-id "$host_session" --fresh-session "$fresh_session" \
     --prompt "$prompt_file" --output-dir "$output_dir" --assessment "$pending_assessment" \
     --timeout-seconds "$timeout_seconds" --resume-timeout-seconds "$resume_timeout_seconds"
 }
@@ -310,6 +319,7 @@ write_summary() {
 # ============================================================
 
 repo="" output_dir="" mode="" range_spec="" reviewer="auto"
+host_session="" fresh_session=0
 timeout_seconds=900 resume_timeout_seconds=300
 pr_number="" pr_diff_fallback=0 diff_context=10 include_generated=0 untracked_max_bytes=100000
 dry_run=0 inline_diff_max_bytes=40000 inline_path_max_bytes=40000 evidence_max_bytes=100000
@@ -325,7 +335,7 @@ select_scope() {
 
 while (($# > 0)); do
   case "$1" in
-    --repo|--output-dir|--reviewer|--evidence-file|--timeout-seconds|--resume-timeout-seconds|--diff-context|--range|--base|--pr|--path)
+    --repo|--output-dir|--reviewer|--host-session-id|--evidence-file|--timeout-seconds|--resume-timeout-seconds|--diff-context|--range|--base|--pr|--path)
       if [[ -z "${2:-}" || "$2" == --* ]]; then
         printf 'Missing value for %s\n' "$1" >&2
         exit 1
@@ -336,6 +346,8 @@ while (($# > 0)); do
     --repo)            repo="${2:-}";            shift 2 ;;
     --output-dir)      output_dir="${2:-}";      shift 2 ;;
     --reviewer)        reviewer="${2:-}";        shift 2 ;;
+    --host-session-id) host_session="explicit:$2"; shift 2 ;;
+    --fresh-session)   fresh_session=1; shift ;;
     --evidence-file)   evidence_files+=("${2:-}"); shift 2 ;;
     --context-file|--context-stdin|--question)
       printf '%s is unavailable for independent review. Pass original source material with --evidence-file.\n' "$1" >&2
@@ -385,6 +397,13 @@ done
 # ============================================================
 
 repo_abs="$(cd -- "$repo" && pwd -P)"
+if [[ -z "$host_session" ]]; then
+  if [[ -n "${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}" ]]; then
+    host_session="codex:${CODEX_THREAD_ID:-$CODEX_SESSION_ID}"
+  elif [[ -n "${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" ]]; then
+    host_session="claude:${CLAUDE_CODE_SESSION_ID:-$CLAUDE_SESSION_ID}"
+  fi
+fi
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cross_skill_dir="$(cd "$(/usr/bin/dirname "$script_dir")" && pwd)"
 evaluation_guide_file="$cross_skill_dir/references/change-evaluation.md"
@@ -519,7 +538,7 @@ assessment_reason=""
 if [[ "$assessment_exit" -eq 124 ]]; then
   assessment_status="timeout"
   assessment_reason="Reviewer exceeded ${timeout_seconds}s before producing a complete result."
-  if [[ "$target_reviewer" == "claude" ]]; then
+  if [[ "$target_reviewer" == "claude" ]] && grep -qx 'resume_attempted=1' "$summary_file"; then
     assessment_reason="Claude exceeded the ${timeout_seconds}s review and ${resume_timeout_seconds}s wrap-up limits."
   fi
 elif [[ "$assessment_exit" -eq 137 ]]; then

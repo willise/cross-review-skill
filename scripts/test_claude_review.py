@@ -32,6 +32,8 @@ root = Path(os.environ["REVIEW_TEST_ROOT"])
 with (root / "calls.jsonl").open("a") as target:
     target.write(json.dumps({"args": args, "prompt": sys.stdin.read()}) + "\\n")
 mode = os.environ["REVIEW_TEST_MODE"]
+if mode == "timeout_before_init":
+    signal.pause()
 print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
 print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "still reviewing"}]}}), flush=True)
 if mode == "double_timeout" or (mode.startswith("timeout") and not resume):
@@ -67,7 +69,8 @@ class ReviewTests(unittest.TestCase):
 
     def invoke(self, mode, *extra):
         env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
-                   REVIEW_TEST_ROOT=str(self.root), REVIEW_TEST_MODE=mode, CROSS_REVIEW_MODEL="")
+                   REVIEW_TEST_ROOT=str(self.root), REVIEW_TEST_MODE=mode, CROSS_REVIEW_MODEL="",
+                   XDG_STATE_HOME=str(self.root / "state"), CODEX_THREAD_ID="test")
         return subprocess.run(
             ["bash", str(SCRIPTS / "run-cross-review.sh"), "--repo", str(self.repo),
              "--path", "sample.py", "--reviewer", "claude", "--output-dir", "output",
@@ -118,6 +121,26 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.summary()["initial_exit"], "124")
         self.assertEqual(self.summary()["resume_exit"], "0")
         self.assertTrue((self.out / "claude-resume-events.jsonl").exists())
+
+    def test_followup_after_double_timeout_restores_read_tools_for_same_session(self):
+        self.assertEqual(self.invoke("double_timeout", "--timeout-seconds", "1", "--resume-timeout-seconds", "1").returncode, 124)
+        sid = self.summary()["claude_session_id"]
+        self.out = self.root / "followup"
+        result = self.invoke("normal", "--output-dir", str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.calls()[-1]["args"]
+        self.assertEqual(args[args.index("--resume") + 1], sid)
+        self.assertEqual(args[args.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(self.summary()["session_mode"], "resumed")
+
+    def test_timeout_before_init_cannot_wrap_up_a_previous_review(self):
+        self.assertEqual(self.invoke("normal").returncode, 0)
+        self.out = self.root / "followup"
+        result = self.invoke("timeout_before_init", "--output-dir", str(self.out), "--timeout-seconds", "1")
+        self.assertEqual(result.returncode, 124)
+        self.assertEqual(self.summary()["resume_attempted"], "0")
+        self.assertNotIn("wrap-up", self.summary()["assessment_reason"])
+        self.assertEqual(len(self.calls()), 2)
 
     def test_double_timeout_stops_after_one_resume(self):
         result = self.invoke("double_timeout", "--timeout-seconds", "1", "--resume-timeout-seconds", "1")
@@ -244,7 +267,10 @@ class HelperTests(unittest.TestCase):
 
     def run_helper(self, *args):
         env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
-                   REVIEW_TEST_ROOT=str(self.root), CODEX_HOME=str(self.root / "codex-home"), CROSS_REVIEW_MODEL="")
+                   REVIEW_TEST_ROOT=str(self.root), CODEX_HOME=str(self.root / "codex-home"), CROSS_REVIEW_MODEL="",
+                   XDG_STATE_HOME=str(self.root / "state"))
+        for key in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"):
+            env.pop(key, None)
         return subprocess.run(
             ["bash", str(SCRIPTS / "run-cross-review.sh"), "--repo", str(self.repo),
              "--reviewer", "codex", "--output-dir", str(self.out), *args],

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a fresh, read-only Codex review with the configured model route."""
+"""Run a read-only Codex review with a fresh, isolated CLI configuration."""
 
 import argparse
 import json
@@ -9,6 +9,7 @@ import shutil
 import time
 
 from review_process import REVIEW_MODEL, cli_help, run_attempt
+from review_session import add_session_options, reviewer_session, read_events
 
 
 FEATURES = ("hooks", "memories", "plugins", "apps", "skip_host_skill_discovery",
@@ -30,7 +31,7 @@ def enabled_servers(inventory):
     return [server["name"] for server in servers if server["enabled"]]
 
 
-def review(args):
+def review(args, session):
     start = time.monotonic()
     log = args.output_dir / "assessor-run.log"
     home = args.workdir / "codex-home"
@@ -102,7 +103,17 @@ def review(args):
         except ValueError:
             return fail("Unexpected Codex MCP inventory.")
 
-    command = ["codex", "-a", "never", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only"]
+    command = ["codex", "-a", "never", "exec", "--skip-git-repo-check", "-s", "read-only"]
+    if session.directory:
+        if "--json" not in exec_help:
+            return fail("Session reuse requires codex exec --json.")
+        # Keep only the rollouts. Never persist the copied auth, config or MCP inventory.
+        history = session.directory / "sessions"
+        history.mkdir(mode=0o700, exist_ok=True)
+        (home / "sessions").symlink_to(history, target_is_directory=True)
+        command.extend(["-C", str(args.workdir.resolve())])
+    else:
+        command.append("--ephemeral")
     if "--json" in exec_help:
         command.append("--json")
         events = args.output_dir / "codex-events.jsonl"
@@ -115,24 +126,36 @@ def review(args):
         if any(line.strip().startswith("[model_providers.trae_cli_proxy]")
                for line in settings.read_text().splitlines()):
             config["model_provider"] = '"trae_cli_proxy"'
-    with (args.output_dir / "run-summary.txt").open("a") as summary:
-        summary.write(f"codex_model={REVIEW_MODEL}\ncodex_output={events}\n")
+    session.record(codex_model=REVIEW_MODEL, codex_output=events)
     apply_config(command, config)
-    command.extend(["-o", str(args.assessment), "-"])
+    command.extend(["-o", str(args.assessment)])
+    if session.previous:
+        command.extend(["resume", session.previous])
+    command.append("-")
     remaining = args.timeout_seconds - (time.monotonic() - start)
     if remaining <= 0:
         return 124
     rc = run_attempt(command, args.workdir, args.prompt, events, log, remaining, env)
+    if session.directory and rc in (0, 124):
+        current = next((e.get("thread_id") for e in read_events(events) if e.get("type") == "thread.started"), None)
+        try:
+            session.save(current)
+        except ValueError:
+            return rc or fail("Missing or mismatched Codex thread ID. Use --fresh-session to reset.")
+        session.record(codex_session_id=current)
     return rc if rc >= 0 else 128 - rc
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    add_session_options(parser)
+    parser.add_argument("--repo", type=Path, required=True)
     for name in ("source-home", "workdir", "prompt", "output-dir", "assessment"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--timeout-seconds", type=int, required=True)
     args = parser.parse_args()
-    return review(args)
+    with reviewer_session(args, "codex") as session:
+        return review(args, session)
 
 
 if __name__ == "__main__":

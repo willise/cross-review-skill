@@ -13,6 +13,7 @@ Usage:
 Defaults: 900 seconds for the review, a separate 300 seconds for one Claude
 same-session wrap-up, and 10 lines of diff context. Lockfiles and generated
 files are filtered by default. An empty diff exits with status 3.
+Omit timeout flags unless the user or task explicitly specifies a timeout.
 Reviews resume within a host session, repository, reviewer and model.
 Use --fresh-session to start a new chain or --host-session-id ID to identify
 the parent when its CLI does not export a stable session ID.
@@ -20,7 +21,6 @@ the parent when its CLI does not export a stable session ID.
 Examples:
   run-cross-review.sh --repo /path/to/repo --staged
   run-cross-review.sh --repo /path/to/repo --working --reviewer claude --evidence-file test-results.txt
-  run-cross-review.sh --repo /path/to/repo --working --timeout-seconds 120
   run-cross-review.sh --repo /path/to/repo --range 'main...HEAD' --reviewer codex
   run-cross-review.sh --repo /path/to/repo --pr 123
   run-cross-review.sh --repo /path/to/repo --path src/foo.ts --path src/bar.ts

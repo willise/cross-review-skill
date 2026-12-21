@@ -44,9 +44,11 @@ scripts/run-cross-review.sh --repo /path/to/repo --pr 123
 # Review specific files
 scripts/run-cross-review.sh --repo /path/to/repo --path src/foo.ts --path src/bar.ts
 
-# Set the review and Claude wrap-up budgets
-scripts/run-cross-review.sh --repo /path/to/repo --working --reviewer claude --timeout-seconds 900 --resume-timeout-seconds 300
+# Review with Claude using the default timeouts
+scripts/run-cross-review.sh --repo /path/to/repo --working --reviewer claude
 ```
+
+Omit the timeout flags unless the user or task explicitly specifies a timeout. The defaults are 900 seconds for the review and 300 seconds for Claude's same-session wrap-up.
 
 Supply original source material with `--evidence-file`. Save requirements stated in chat as verbatim text. Each evidence file must be text up to 100,000 bytes. The old `--context-file`, `--context-stdin`, and `--question` options exit with status `2` before starting a reviewer. `--dry-run` needs no reviewer and reports the prompt and diff paths for handoff. Run an external reviewer from the reported `review_workdir` or attach the referenced snapshot. For a live run from an unknown host CLI, select the reviewer explicitly.
 

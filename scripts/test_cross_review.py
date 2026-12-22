@@ -38,7 +38,7 @@ if "mcp" in arguments:
     sys.exit(0)
 
 expected = Path(os.environ["REVIEW_OUTPUT"]) / "prompt.md"
-model = os.environ.get("CROSS_REVIEW_MODEL") or "trae/glm-5.4"
+model = os.environ.get("CROSS_REVIEW_MODEL") or "trae/kimi-k3.1-pro"
 assert arguments[arguments.index("-m" if "-o" in arguments else "--model") + 1] == model
 assert sys.stdin.buffer.read() == expected.read_bytes()
 assert Path.cwd() != Path(os.environ["REVIEW_REPO"])

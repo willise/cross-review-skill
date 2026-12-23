@@ -84,7 +84,7 @@ Path-based reviews require `realpath`. PR reviews require the GitHub `gh` CLI. U
 
 Live reviews require Python 3. The Codex reviewer checks for `codex mcp list --json`, ephemeral execution, and the `skip_host_skill_discovery` feature. The Claude reviewer checks for `--safe-mode`. An incompatible CLI stops before sending review material.
 
-Both built-in reviewers request `trae/kimi-k3.1-pro` at high effort. Use a compatible gateway or set `CROSS_REVIEW_MODEL` for a single run. Codex uses the `trae_cli_proxy` provider for `trae/` models when defined, otherwise the configured provider. It copies routing, cached models and file-based auth when present from `CODEX_HOME` (default `~/.codex`) into a private temporary home. Both reviewers start in a fresh directory, removed on exit.
+Both built-in reviewers request `ark/glm-5.4` at high effort. Use a compatible gateway or set `CROSS_REVIEW_MODEL` for a single run. Codex uses the `trae_cli_proxy` provider for `trae/` models when defined, otherwise the configured provider. It copies routing, cached models and file-based auth when present from `CODEX_HOME` (default `~/.codex`) into a private temporary home. Both reviewers start in a fresh directory, removed on exit.
 
 ## License
 

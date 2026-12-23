@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryFile
 
 
-REVIEW_MODEL = os.environ.get("CROSS_REVIEW_MODEL") or "trae/kimi-k3.1-pro"
+REVIEW_MODEL = os.environ.get("CROSS_REVIEW_MODEL") or "ark/glm-5.4"
 
 
 def cli_help(command, workdir, log, env=None):
